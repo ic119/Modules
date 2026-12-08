@@ -23,12 +23,13 @@ namespace Incheol.Threading
 
         private static MainThreadQueue _instance;
 
-        [Header("Frame Budget")]
-        [Tooltip("한 프레임에 큐 처리에 쓸 수 있는 최대 시간(ms). 0 이하면 시간 제한 없음.")]
-        [SerializeField] private float _budgetMilliseconds = 2f;
+        // 프레임 예산 설정. 인스턴스는 런타임에 자동 생성되어 인스펙터로 미리 조정할 수 없으므로, 어느 시점에서든 코드로 설정할 수 있게 static으로 둔다.
+        // 값은 메인 스레드의 Update가 읽고 다른 스레드에서 쓸 수도 있어 volatile로 둔다.
+        private const float DefaultBudgetMilliseconds = 2f;
+        private const int DefaultMaxActionsPerFrame = 0;
 
-        [Tooltip("한 프레임에 처리할 최대 작업 수. 0 이하면 개수 제한 없음.")]
-        [SerializeField] private int _maxActionsPerFrame = 0;
+        private static volatile float _budgetMilliseconds = DefaultBudgetMilliseconds;
+        private static volatile int _maxActionsPerFrame = DefaultMaxActionsPerFrame;
 
         private readonly Stopwatch _stopwatch = new Stopwatch();
         #endregion
@@ -51,15 +52,15 @@ namespace Incheol.Threading
         /// <summary>아직 실행되지 않고 대기 중인 작업 수.</summary>
         public static int PendingCount => Volatile.Read(ref _pendingCount);
 
-        /// <summary>프레임당 처리 예산(ms). 0 이하면 제한 없음.</summary>
-        public float BudgetMilliseconds
+        /// <summary>프레임당 처리 예산(ms). 기본 2. 0 이하면 시간 제한 없음. 인스턴스 생성 전에도 설정할 수 있다.</summary>
+        public static float BudgetMilliseconds
         {
             get => _budgetMilliseconds;
             set => _budgetMilliseconds = value;
         }
 
-        /// <summary>프레임당 최대 처리 개수. 0 이하면 제한 없음.</summary>
-        public int MaxActionsPerFrame
+        /// <summary>프레임당 최대 처리 개수. 기본 0. 0 이하면 개수 제한 없음. 인스턴스 생성 전에도 설정할 수 있다.</summary>
+        public static int MaxActionsPerFrame
         {
             get => _maxActionsPerFrame;
             set => _maxActionsPerFrame = value;
@@ -74,6 +75,8 @@ namespace Incheol.Threading
         {
             Clear();
             _pendingCount = 0;
+            _budgetMilliseconds = DefaultBudgetMilliseconds;
+            _maxActionsPerFrame = DefaultMaxActionsPerFrame;
             _instance = null;
         }
 

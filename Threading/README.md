@@ -28,7 +28,7 @@ using Incheol.Threading;
 MainThreadQueue.Enqueue(() => Debug.Log("main thread"));
 
 // 프레임 예산 조정 (기본 2ms)
-MainThreadQueue.Instance.BudgetMilliseconds = 4f;
+MainThreadQueue.BudgetMilliseconds = 4f;
 
 // 백그라운드 로딩 + 파싱 → 콜백은 메인 스레드
 AsyncLoadProcessor.LoadTextAsync(path, json => JsonUtility.FromJson<Config>(json), cfg => Apply(cfg));

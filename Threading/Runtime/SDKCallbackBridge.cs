@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 
 namespace Incheol.Threading
 {
@@ -66,7 +67,7 @@ namespace Incheol.Threading
             }
         }
 
-        /// <summary>Subscribe로 추가한 구독자를 제거한다. 마지막 구독자가 빠지면 항목에는 null이 남는다(Post 시 호출되지 않는다).</summary>
+        /// <summary>Subscribe로 추가한 구독자를 제거한다. 마지막 구독자가 빠지면 이벤트 항목도 함께 제거한다.</summary>
         public static void Unsubscribe(string _eventName, Action<string> _handler)
         {
             if (string.IsNullOrEmpty(_eventName) || _handler == null)
@@ -74,10 +75,25 @@ namespace Incheol.Threading
                 return;
             }
 
-            // 구독자가 없는 이벤트에는 항목을 새로 만들지 않는다.
-            if (_subscribers.ContainsKey(_eventName))
+            // 다른 스레드가 먼저 값을 바꾸면 비교 후 갱신/제거가 실패하므로, 최신 값을 다시 읽어 재시도한다.
+            while (_subscribers.TryGetValue(_eventName, out Action<string> current))
             {
-                _subscribers.AddOrUpdate(_eventName, (Action<string>)null, (key, current) => current - _handler);
+                Action<string> next = current - _handler;
+
+                if (next == null)
+                {
+                    // 키와 값이 모두 같을 때만 지우는 원자적 제거. (ICollection<KeyValuePair>.Remove는 값까지 비교한다.)
+                    ICollection<KeyValuePair<string, Action<string>>> entries = _subscribers;
+
+                    if (entries.Remove(new KeyValuePair<string, Action<string>>(_eventName, current)))
+                    {
+                        return;
+                    }
+                }
+                else if (_subscribers.TryUpdate(_eventName, next, current))
+                {
+                    return;
+                }
             }
         }
 
@@ -100,7 +116,7 @@ namespace Incheol.Threading
                 _stickyValues[_eventName] = new StickyValue(_payload);
             }
 
-            if (!_subscribers.ContainsKey(_eventName))
+            if (!_subscribers.TryGetValue(_eventName, out Action<string> current) || current == null)
             {
                 return false;
             }
@@ -108,13 +124,32 @@ namespace Incheol.Threading
             MainThreadQueue.Enqueue(() =>
             {
                 // 큐에서 꺼내는 시점의 구독자를 사용한다(예약 이후 해지된 구독자는 호출되지 않는다).
-                if (_subscribers.TryGetValue(_eventName, out Action<string> handlers))
+                if (_subscribers.TryGetValue(_eventName, out Action<string> handlers) && handlers != null)
                 {
-                    handlers?.Invoke(_payload);
+                    InvokeAll(_eventName, handlers, _payload);
                 }
             });
 
             return true;
+        }
+
+        /// <summary>
+        /// 구독자를 하나씩 호출한다. 멀티캐스트 델리게이트를 그대로 Invoke하면 앞의 구독자가 예외를 던질 때 뒤의 구독자가 실행되지 않으므로,
+        /// 각 구독자를 따로 try/catch해서 한 구독자의 예외가 다른 구독자를 막지 않게 한다.
+        /// </summary>
+        private static void InvokeAll(string _eventName, Action<string> _handlers, string _payload)
+        {
+            foreach (Delegate handler in _handlers.GetInvocationList())
+            {
+                try
+                {
+                    ((Action<string>)handler)(_payload);
+                }
+                catch (Exception e)
+                {
+                    UnityEngine.Debug.LogError($"[SDKCallbackBridge] '{_eventName}' 구독자 실행 중 예외: {e}");
+                }
+            }
         }
         #endregion
 

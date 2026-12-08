@@ -18,20 +18,32 @@ namespace Incheol.Threading
         #endregion
 
         #region Method
-        /// <summary>원본 바이트를 그대로 받는 핸들러를 등록한다. 같은 ID가 이미 있으면 교체된다.</summary>
-        public static void Register(int _packetId, Action<byte[]> _handler)
+        /// <summary>
+        /// 원본 바이트를 받는 핸들러를 등록한다. 같은 ID가 이미 있으면 교체된다.
+        /// 핸들러는 Dispatch가 반환된 뒤 메인 스레드에서 실행되므로, 소켓 수신 버퍼처럼 호출자가 배열을 재사용하면 내용이 덮어써질 수 있다.
+        /// 그래서 기본값(_ownsPayload=false)에서는 Dispatch 안에서 payload를 복사해 넘긴다.
+        /// 호출자가 Dispatch 이후 해당 배열을 다시 쓰지 않는다고 보장할 때만 _ownsPayload=true로 복사를 생략한다.
+        /// </summary>
+        public static void Register(int _packetId, Action<byte[]> _handler, bool _ownsPayload = false)
         {
             if (_handler == null)
             {
                 return;
             }
 
-            _routes[_packetId] = payload => MainThreadQueue.Enqueue(() => _handler(payload));
+            _routes[_packetId] = payload =>
+            {
+                // 복사는 반드시 이 자리(Dispatch를 호출한 스레드, 반환 전)에서 해야 한다. 큐에서 실행될 때는 이미 늦다.
+                byte[] safePayload = _ownsPayload ? payload : CopyPayload(payload);
+                MainThreadQueue.Enqueue(() => _handler(safePayload));
+            };
         }
 
         /// <summary>
         /// 파서로 payload를 T로 변환한 뒤 핸들러에 넘기는 타입 핸들러를 등록한다. 같은 ID가 이미 있으면 교체된다.
         /// 파싱은 Dispatch를 호출한 스레드에서, 핸들러는 메인 스레드에서 실행된다. 파싱이 실패하면 에러 로그만 남기고 핸들러는 호출하지 않는다.
+        /// 파싱은 Dispatch가 반환되기 전에 끝나므로 수신 버퍼를 재사용해도 안전하다.
+        /// 단, 파서가 결과 T 안에 payload 배열 참조를 그대로 담아 돌려주면(예: 배열 자체, 배열을 가리키는 ArraySegment) 안전하지 않으므로 필요한 부분을 복사해서 담아야 한다.
         /// </summary>
         public static void Register<T>(int _packetId, Func<byte[], T> _parser, Action<T> _handler)
         {
@@ -84,6 +96,18 @@ namespace Incheol.Threading
 
             route(_payload);
             return true;
+        }
+
+        private static byte[] CopyPayload(byte[] _payload)
+        {
+            if (_payload == null)
+            {
+                return null;
+            }
+
+            byte[] copy = new byte[_payload.Length];
+            Buffer.BlockCopy(_payload, 0, copy, 0, _payload.Length);
+            return copy;
         }
 
         // 로그는 Unity API이므로 어느 스레드에서 불려도 안전하도록 메인 스레드에서 남긴다.

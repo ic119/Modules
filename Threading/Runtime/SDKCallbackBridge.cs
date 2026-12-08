@@ -17,6 +17,20 @@ namespace Incheol.Threading
         #region Variable
         // 이벤트명 → 구독자(멀티캐스트). 구독/해지는 어느 스레드에서든 안전하도록 AddOrUpdate로 갱신한다.
         private static readonly ConcurrentDictionary<string, Action<string>> _subscribers = new ConcurrentDictionary<string, Action<string>>();
+
+        // sticky로 Post된 이벤트의 최신 페이로드. 구독 전에 도착한 이벤트(예: SDK 초기화 완료)를 나중에 구독하는 쪽에 전달하기 위해 보관한다.
+        // 페이로드가 null인 이벤트도 보관할 수 있도록 값을 클래스로 감싼다.
+        private static readonly ConcurrentDictionary<string, StickyValue> _stickyValues = new ConcurrentDictionary<string, StickyValue>();
+
+        private sealed class StickyValue
+        {
+            public readonly string Payload;
+
+            public StickyValue(string _payload)
+            {
+                Payload = _payload;
+            }
+        }
         #endregion
 
         #region LifeCycle
@@ -25,19 +39,31 @@ namespace Incheol.Threading
         private static void ResetStatics()
         {
             _subscribers.Clear();
+            _stickyValues.Clear();
         }
         #endregion
 
         #region Method (이벤트 방식)
-        /// <summary>_eventName 이벤트의 구독자를 추가한다. 구독자는 메인 스레드에서 호출된다.</summary>
-        public static void Subscribe(string _eventName, Action<string> _handler)
+        /// <summary>
+        /// _eventName 이벤트의 구독자를 추가한다. 구독자는 메인 스레드에서 호출된다.
+        /// 이 이벤트가 이미 sticky로 Post된 적이 있고 _replaySticky가 true이면, 보관된 최신 페이로드를 이 구독자에게만 한 번 전달한다.
+        /// 구독과 Post가 동시에 일어나는 아주 짧은 구간에서는 같은 페이로드가 두 번 전달될 수 있다(유실은 없다, at-least-once).
+        /// </summary>
+        public static void Subscribe(string _eventName, Action<string> _handler, bool _replaySticky = true)
         {
             if (string.IsNullOrEmpty(_eventName) || _handler == null)
             {
                 return;
             }
 
+            // 순서가 중요하다: 구독자를 먼저 등록한 뒤 sticky를 읽는다. Post는 sticky를 먼저 저장한 뒤 구독자를 읽으므로 둘 사이에서 이벤트가 유실되지 않는다.
             _subscribers.AddOrUpdate(_eventName, _handler, (key, current) => current + _handler);
+
+            if (_replaySticky && _stickyValues.TryGetValue(_eventName, out StickyValue sticky))
+            {
+                string payload = sticky.Payload;
+                MainThreadQueue.Enqueue(() => _handler(payload));
+            }
         }
 
         /// <summary>Subscribe로 추가한 구독자를 제거한다. 마지막 구독자가 빠지면 항목에는 null이 남는다(Post 시 호출되지 않는다).</summary>
@@ -57,11 +83,24 @@ namespace Incheol.Threading
 
         /// <summary>
         /// SDK 콜백에서 호출하는 진입점. 어느 스레드에서든 호출할 수 있다.
-        /// 구독자 호출은 메인 스레드로 넘어가며, 구독자가 없으면 아무 일도 하지 않고 false를 반환한다.
+        /// 구독자 호출은 메인 스레드로 넘어가며, 구독자가 없으면 전달하지 않고 false를 반환한다.
+        /// _sticky가 true이면 최신 페이로드를 보관해 두었다가 이후 Subscribe하는 구독자에게 전달한다(SDK 초기화 완료처럼 한 번만 오는 상태성 이벤트용).
+        /// 구독자가 없어서 false를 반환하더라도 sticky 보관은 이루어진다. 같은 이벤트를 다시 Post하면 보관값이 최신 값으로 교체된다.
         /// </summary>
-        public static bool Post(string _eventName, string _payload = null)
+        public static bool Post(string _eventName, string _payload = null, bool _sticky = false)
         {
-            if (string.IsNullOrEmpty(_eventName) || !_subscribers.ContainsKey(_eventName))
+            if (string.IsNullOrEmpty(_eventName))
+            {
+                return false;
+            }
+
+            // 순서가 중요하다: sticky를 먼저 저장한 뒤 구독자를 읽는다. (Subscribe는 반대로 구독자를 먼저 등록한 뒤 sticky를 읽는다.)
+            if (_sticky)
+            {
+                _stickyValues[_eventName] = new StickyValue(_payload);
+            }
+
+            if (!_subscribers.ContainsKey(_eventName))
             {
                 return false;
             }
@@ -115,10 +154,17 @@ namespace Incheol.Threading
         #endregion
 
         #region Method (정리)
-        /// <summary>등록된 구독자를 모두 제거한다. 이미 큐에 들어간 작업은 구독자가 없으면 호출되지 않는다.</summary>
+        /// <summary>등록된 구독자와 보관된 sticky 이벤트를 모두 제거한다. 이미 큐에 들어간 작업은 구독자가 없으면 호출되지 않는다.</summary>
         public static void Clear()
         {
             _subscribers.Clear();
+            _stickyValues.Clear();
+        }
+
+        /// <summary>_eventName의 보관된 sticky 값을 지운다(예: 로그아웃 시 이전 로그인 결과가 재전달되지 않도록). 지워졌으면 true.</summary>
+        public static bool ClearSticky(string _eventName)
+        {
+            return !string.IsNullOrEmpty(_eventName) && _stickyValues.TryRemove(_eventName, out _);
         }
         #endregion
     }

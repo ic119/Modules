@@ -31,6 +31,9 @@ namespace Incheol.Threading
         private static volatile float _budgetMilliseconds = DefaultBudgetMilliseconds;
         private static volatile int _maxActionsPerFrame = DefaultMaxActionsPerFrame;
 
+        // 종료 중에는 새 작업을 받지 않는다. 종료 도중 실행되는 작업이 이미 파괴된 오브젝트를 건드리는 것을 막는다.
+        private static volatile bool _isQuitting;
+
         private readonly Stopwatch _stopwatch = new Stopwatch();
         #endregion
 
@@ -75,9 +78,20 @@ namespace Incheol.Threading
         {
             Clear();
             _pendingCount = 0;
+            _isQuitting = false;
+
+            // 도메인 리로드를 끄면 이 메서드가 플레이마다 다시 실행되므로, 구독이 쌓이지 않게 먼저 해제하고 다시 등록한다.
+            Application.quitting -= OnQuitting;
+            Application.quitting += OnQuitting;
             _budgetMilliseconds = DefaultBudgetMilliseconds;
             _maxActionsPerFrame = DefaultMaxActionsPerFrame;
             _instance = null;
+        }
+
+        private static void OnQuitting()
+        {
+            _isQuitting = true;
+            Clear();
         }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
@@ -128,13 +142,14 @@ namespace Incheol.Threading
         /// <summary>_action을 메인 스레드에서 실행하도록 예약한다. 어느 스레드에서든 호출할 수 있다.</summary>
         public static void Enqueue(Action _action)
         {
-            if (_action == null)
+            if (_action == null || _isQuitting)
             {
                 return;
             }
 
-            _queue.Enqueue(_action);
+            // 카운트를 먼저 올린다. 큐에 넣은 직후 소비 쪽이 꺼내 내리면 PendingCount가 순간적으로 음수가 될 수 있기 때문이다.
             Interlocked.Increment(ref _pendingCount);
+            _queue.Enqueue(_action);
         }
 
         /// <summary>예약된 작업을 모두 버린다.</summary>

@@ -16,7 +16,7 @@ SDKCallbackBridge   (SDK 콜백)         ─┘
 `Packages/manifest.json`의 `dependencies`에 추가:
 
 ```json
-"com.incheol.threading": "https://github.com/ic119/Modules.git?path=/com.incheol.threading#v1.0.0"
+"com.incheol.threading": "https://github.com/ic119/Modules.git?path=/Threading#v1.0.1"
 ```
 
 ## 사용

@@ -63,7 +63,14 @@ namespace Incheol.Threading
             if (_replaySticky && _stickyValues.TryGetValue(_eventName, out StickyValue sticky))
             {
                 string payload = sticky.Payload;
-                MainThreadQueue.Enqueue(() => _handler(payload));
+                MainThreadQueue.Enqueue(() =>
+                {
+                    // 예약 이후 구독자의 소유 오브젝트가 파괴됐으면 호출하지 않는다.
+                    if (CanRun(_handler, null, false))
+                    {
+                        _handler(payload);
+                    }
+                });
             }
         }
 
@@ -141,9 +148,18 @@ namespace Incheol.Threading
         {
             foreach (Delegate handler in _handlers.GetInvocationList())
             {
+                Action<string> action = (Action<string>)handler;
+
+                // 소유 오브젝트(MonoBehaviour 등)가 파괴된 구독자는 호출하지 않고 구독도 해제한다. (해제를 잊은 구독자가 쌓이는 것을 막는다.)
+                if (!CanRun(action, null, false))
+                {
+                    Unsubscribe(_eventName, action);
+                    continue;
+                }
+
                 try
                 {
-                    ((Action<string>)handler)(_payload);
+                    action(_payload);
                 }
                 catch (Exception e)
                 {
@@ -154,37 +170,105 @@ namespace Incheol.Threading
         #endregion
 
         #region Method (래핑 방식)
-        /// <summary>SDK에 넘길 콜백을 감싼다. 반환된 콜백은 어느 스레드에서 불려도 _callback을 메인 스레드에서 실행한다.</summary>
-        public static Action Wrap(Action _callback)
+        // Wrap된 콜백은 SDK가 호출한 시점이 아니라 큐에서 꺼내져 실행되는 시점에 소유 오브젝트가 아직 살아 있는지 확인한다.
+        // - 자동 검사: _callback.Target이 UnityEngine.Object(예: MonoBehaviour의 메서드를 그대로 넘긴 경우)이고 파괴됐으면 실행하지 않는다.
+        //   지역 변수를 캡처한 람다는 Target이 컴파일러가 만든 클로저라서 이 검사로는 소유 오브젝트를 알 수 없다.
+        // - 명시 검사: _owner를 받는 오버로드는 _owner가 파괴됐으면 실행하지 않는다. 람다에는 이쪽을 쓴다.
+        private static bool CanRun(Delegate _callback, UnityEngine.Object _owner, bool _hasOwner)
+        {
+            if (_hasOwner && _owner == null)
+            {
+                return false;
+            }
+
+            return !(_callback.Target is UnityEngine.Object target && target == null);
+        }
+
+        private static Action CreateWrapper(Action _callback, UnityEngine.Object _owner, bool _hasOwner)
         {
             if (_callback == null)
             {
                 return null;
             }
 
-            return () => MainThreadQueue.Enqueue(_callback);
+            return () => MainThreadQueue.Enqueue(() =>
+            {
+                if (CanRun(_callback, _owner, _hasOwner))
+                {
+                    _callback();
+                }
+            });
+        }
+
+        private static Action<T> CreateWrapper<T>(Action<T> _callback, UnityEngine.Object _owner, bool _hasOwner)
+        {
+            if (_callback == null)
+            {
+                return null;
+            }
+
+            return arg => MainThreadQueue.Enqueue(() =>
+            {
+                if (CanRun(_callback, _owner, _hasOwner))
+                {
+                    _callback(arg);
+                }
+            });
+        }
+
+        private static Action<T1, T2> CreateWrapper<T1, T2>(Action<T1, T2> _callback, UnityEngine.Object _owner, bool _hasOwner)
+        {
+            if (_callback == null)
+            {
+                return null;
+            }
+
+            return (arg1, arg2) => MainThreadQueue.Enqueue(() =>
+            {
+                if (CanRun(_callback, _owner, _hasOwner))
+                {
+                    _callback(arg1, arg2);
+                }
+            });
+        }
+
+        /// <summary>
+        /// SDK에 넘길 콜백을 감싼다. 반환된 콜백은 어느 스레드에서 불려도 _callback을 메인 스레드에서 실행한다.
+        /// _callback이 파괴된 UnityEngine.Object의 메서드이면 실행하지 않는다. 람다를 넘길 때는 소유 오브젝트를 받는 오버로드를 쓴다.
+        /// </summary>
+        public static Action Wrap(Action _callback)
+        {
+            return CreateWrapper(_callback, null, false);
+        }
+
+        /// <summary>_owner가 콜백 실행 시점에 파괴되어 있으면 실행하지 않는 Wrap. 람다 콜백에 사용한다.</summary>
+        public static Action Wrap(UnityEngine.Object _owner, Action _callback)
+        {
+            return CreateWrapper(_callback, _owner, true);
         }
 
         /// <summary>인자 1개짜리 SDK 콜백을 감싼다. 인자는 호출 시점의 값 그대로 메인 스레드로 전달된다.</summary>
         public static Action<T> Wrap<T>(Action<T> _callback)
         {
-            if (_callback == null)
-            {
-                return null;
-            }
+            return CreateWrapper(_callback, null, false);
+        }
 
-            return arg => MainThreadQueue.Enqueue(() => _callback(arg));
+        /// <summary>_owner가 콜백 실행 시점에 파괴되어 있으면 실행하지 않는, 인자 1개짜리 Wrap.</summary>
+        public static Action<T> Wrap<T>(UnityEngine.Object _owner, Action<T> _callback)
+        {
+            return CreateWrapper(_callback, _owner, true);
         }
 
         /// <summary>인자 2개짜리 SDK 콜백을 감싼다. (예: 성공 여부 + 메시지)</summary>
         public static Action<T1, T2> Wrap<T1, T2>(Action<T1, T2> _callback)
         {
-            if (_callback == null)
-            {
-                return null;
-            }
+            return CreateWrapper(_callback, null, false);
+        }
 
-            return (arg1, arg2) => MainThreadQueue.Enqueue(() => _callback(arg1, arg2));
+        /// <summary>_owner가 콜백 실행 시점에 파괴되어 있으면 실행하지 않는, 인자 2개짜리 Wrap.</summary>
+        public static Action<T1, T2> Wrap<T1, T2>(UnityEngine.Object _owner, Action<T1, T2> _callback)
+        {
+            return CreateWrapper(_callback, _owner, true);
         }
         #endregion
 

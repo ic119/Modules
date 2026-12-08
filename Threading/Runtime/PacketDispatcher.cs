@@ -17,6 +17,15 @@ namespace Incheol.Threading
         private static readonly ConcurrentDictionary<int, Action<byte[]>> _routes = new ConcurrentDictionary<int, Action<byte[]>>();
         #endregion
 
+        #region LifeCycle
+        // Enter Play Mode Options에서 Reload Domain을 끄면 이전 플레이에서 등록한 핸들러가 남는다. 파괴된 오브젝트를 가리킬 수 있으므로 초기화한다.
+        [UnityEngine.RuntimeInitializeOnLoadMethod(UnityEngine.RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStatics()
+        {
+            _routes.Clear();
+        }
+        #endregion
+
         #region Method
         /// <summary>
         /// 원본 바이트를 받는 핸들러를 등록한다. 같은 ID가 이미 있으면 교체된다.

@@ -67,6 +67,16 @@ namespace Incheol.Threading
         #endregion
 
         #region LifeCycle
+        // Enter Play Mode Options에서 Reload Domain을 끄면 static 상태가 플레이 간에 남는다.
+        // 이전 세션에서 예약한 작업이 다음 플레이에서 실행되지 않도록 가장 이른 시점에 초기화한다.
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStatics()
+        {
+            Clear();
+            _pendingCount = 0;
+            _instance = null;
+        }
+
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
         private static void Bootstrap()
         {

@@ -19,6 +19,15 @@ namespace Incheol.Threading
         private static readonly ConcurrentDictionary<string, Action<string>> _subscribers = new ConcurrentDictionary<string, Action<string>>();
         #endregion
 
+        #region LifeCycle
+        // Enter Play Mode Options에서 Reload Domain을 끄면 이전 플레이에서 등록한 구독자가 남는다. 파괴된 오브젝트를 가리킬 수 있으므로 초기화한다.
+        [UnityEngine.RuntimeInitializeOnLoadMethod(UnityEngine.RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStatics()
+        {
+            _subscribers.Clear();
+        }
+        #endregion
+
         #region Method (이벤트 방식)
         /// <summary>_eventName 이벤트의 구독자를 추가한다. 구독자는 메인 스레드에서 호출된다.</summary>
         public static void Subscribe(string _eventName, Action<string> _handler)

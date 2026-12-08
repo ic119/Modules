@@ -1,0 +1,20 @@
+{
+  "name": "com.incheol.threading",
+  "version": "1.0.0",
+  "displayName": "Incheol Threading",
+  "description": "메인 스레드 작업 큐(프레임 예산), 백그라운드 로딩/파싱, 패킷 분배, SDK 콜백 브리지.",
+  "unity": "2021.3",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ic119/Modules.git"
+  },
+  "keywords": [
+    "thread",
+    "main thread",
+    "dispatcher",
+    "async"
+  ],
+  "author": {
+    "name": "Incheol"
+  }
+}

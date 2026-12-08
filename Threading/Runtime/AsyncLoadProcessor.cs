@@ -12,6 +12,9 @@ namespace Incheol.Threading
     /// 주의: 백그라운드(읽기/파서 함수)에서는 Unity API(GameObject, Application.* 등)를 호출할 수 없다.
     ///       경로는 메인 스레드에서 미리 계산해서 넘기고, 파서는 순수 데이터(POCO, 구조체 등)만 만들어야 한다.
     ///       Android의 StreamingAssets처럼 File API로 읽을 수 없는 경로는 지원하지 않는다.
+    /// WebGL(플레이어 빌드): 스레드를 쓸 수 없으므로 읽기+파싱을 백그라운드가 아닌 메인 스레드의 MainThreadQueue에서 실행한다.
+    ///       즉 호출 구조와 콜백 순서는 같지만 읽기/파싱 자체는 프레임 시간을 쓴다(무거운 작업은 여전히 프레임을 끊을 수 있다).
+    ///       또한 WebGL의 StreamingAssets는 File API로 읽을 수 없으므로 UnityWebRequest로 읽어야 한다.
     /// </summary>
     public static class AsyncLoadProcessor
     {
@@ -33,45 +36,19 @@ namespace Incheol.Threading
                 return Task.CompletedTask;
             }
 
-            return Task.Run(() =>
+            return Execute(() =>
             {
-                try
-                {
-                    _token.ThrowIfCancellationRequested();
-                    byte[] bytes = File.ReadAllBytes(_path);
+                byte[] bytes = File.ReadAllBytes(_path);
 
-                    _token.ThrowIfCancellationRequested();
-                    T result = _parser(bytes);
-
-                    // 취소 후에는 콜백을 호출하지 않는다.
-                    if (_token.IsCancellationRequested)
-                    {
-                        return;
-                    }
-
-                    if (_onComplete != null)
-                    {
-                        MainThreadQueue.Enqueue(() =>
-                        {
-                            if (!_token.IsCancellationRequested)
-                            {
-                                _onComplete(result);
-                            }
-                        });
-                    }
-                }
-                catch (OperationCanceledException)
-                {
-                    // 취소는 오류가 아니므로 조용히 종료한다.
-                }
-                catch (Exception e)
-                {
-                    ReportError(e, _onError, _token);
-                }
-            }, _token);
+                _token.ThrowIfCancellationRequested();
+                return _parser(bytes);
+            }, _onComplete, _onError, _token);
         }
 
-        /// <summary>텍스트(UTF-8) 파일을 읽어 문자열 파서로 처리하는 편의 오버로드. JSON/CSV 파싱에 사용한다.</summary>
+        /// <summary>
+        /// 텍스트(UTF-8) 파일을 읽어 문자열 파서로 처리하는 편의 오버로드. JSON/CSV 파싱에 사용한다.
+        /// UTF-8 BOM(EF BB BF)이 있으면 제거한 뒤 파서에 넘긴다. BOM이 남으면 JsonUtility 같은 파서가 실패할 수 있다.
+        /// </summary>
         public static Task LoadTextAsync<T>(
             string _path,
             Func<string, T> _parser,
@@ -85,7 +62,7 @@ namespace Incheol.Threading
                 return Task.CompletedTask;
             }
 
-            return LoadAsync<T>(_path, bytes => _parser(Encoding.UTF8.GetString(bytes)), _onComplete, _onError, _token);
+            return LoadAsync<T>(_path, bytes => _parser(DecodeUtf8(bytes)), _onComplete, _onError, _token);
         }
 
         /// <summary>이미 메모리에 있는 데이터(예: 수신한 패킷)를 백그라운드에서 파싱하고 결과만 메인 스레드로 넘긴다.</summary>
@@ -102,13 +79,30 @@ namespace Incheol.Threading
                 return Task.CompletedTask;
             }
 
-            return Task.Run(() =>
+            return Execute(() => _parser(_input), _onComplete, _onError, _token);
+        }
+
+        /// <summary>UTF-8 바이트를 문자열로 바꾼다. 선두의 BOM(EF BB BF)은 건너뛴다.</summary>
+        private static string DecodeUtf8(byte[] _bytes)
+        {
+            int offset = _bytes.Length >= 3 && _bytes[0] == 0xEF && _bytes[1] == 0xBB && _bytes[2] == 0xBF ? 3 : 0;
+            return Encoding.UTF8.GetString(_bytes, offset, _bytes.Length - offset);
+        }
+
+        /// <summary>
+        /// _produce를 백그라운드(WebGL은 메인 스레드의 큐)에서 실행하고, 결과를 _onComplete로 메인 스레드에 전달하는 공통 경로.
+        /// 취소되면 어느 콜백도 호출하지 않고, 예외는 _onError(없으면 로그)로 보고한다.
+        /// </summary>
+        private static Task Execute<T>(Func<T> _produce, Action<T> _onComplete, Action<Exception> _onError, CancellationToken _token)
+        {
+            void Work()
             {
                 try
                 {
                     _token.ThrowIfCancellationRequested();
-                    TOut result = _parser(_input);
+                    T result = _produce();
 
+                    // 취소 후에는 콜백을 호출하지 않는다.
                     if (_token.IsCancellationRequested || _onComplete == null)
                     {
                         return;
@@ -124,12 +118,34 @@ namespace Incheol.Threading
                 }
                 catch (OperationCanceledException)
                 {
+                    // 취소는 오류가 아니므로 조용히 종료한다.
                 }
                 catch (Exception e)
                 {
                     ReportError(e, _onError, _token);
                 }
-            }, _token);
+            }
+
+#if UNITY_WEBGL && !UNITY_EDITOR
+            // WebGL은 스레드풀이 없어 Task.Run을 쓸 수 없다. 읽기+파싱도 메인 스레드의 큐 작업으로 실행한다.
+            TaskCompletionSource<bool> completion = new TaskCompletionSource<bool>();
+
+            MainThreadQueue.Enqueue(() =>
+            {
+                try
+                {
+                    Work();
+                }
+                finally
+                {
+                    completion.TrySetResult(true);
+                }
+            });
+
+            return completion.Task;
+#else
+            return Task.Run(Work, _token);
+#endif
         }
 
         private static void ReportError(Exception _exception, Action<Exception> _onError, CancellationToken _token)
